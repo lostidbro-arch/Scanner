@@ -1,0 +1,90 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EUR/USD Signal Scanner</title>
+<style>:root{color-scheme:light dark}body{font:16px system-ui;margin:12px}input,select,button{font:inherit;padding:10px;margin:3px 0;width:100%;box-sizing:border-box}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border:1px solid #8886;padding:4px}#sig{font-size:28px;font-weight:700;text-align:center;padding:16px;border:2px solid #8886;margin:8px 0}</style></head><body>
+<h3>EUR/USD Scanner (real market, not OTC)</h3>
+<input id="key" type="password" placeholder="Twelve Data API key">
+<select id="tf"><option value="1">1 minute</option><option value="3">3 minute</option></select>
+<input id="cap" type="number" value="100" placeholder="Capital">
+<input id="tk" type="password" placeholder="Telegram bot token"><input id="chat" placeholder="Telegram chat ID"><button id="tt">Test Telegram</button>
+<button id="load">1. Load data and test strategies</button>
+<button id="scan">2. Start scanning (5pm–10pm PKT)</button>
+<div id="sig">Not started</div>
+<button id="w">I took it: WIN</button><button id="l">I took it: LOSS</button>
+<div id="day"></div><button id="an">Analyse my losses</button><div id="jr"></div><div id="out"></div>
+<script>
+const PAY=.85,BE=1/(1+PAY),$=i=>document.getElementById(i);
+const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let proven=[],testedTf=0,timer=null,lastBar=0,pending=false;
+const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Karachi'});
+function day(){let d=store.get('day',null);if(!d||d.date!==today()){const c=d?d.bal:+$('cap').value;d={date:today(),start:c,bal:c,w:0,l:0}}return d}
+const stopped=d=>d.bal-d.bal*.01<d.start*.95;
+function showDay(){const d=day();$('day').textContent=`Balance ${d.bal.toFixed(2)} | next stake ${(d.bal*.01).toFixed(2)} | today ${d.w}W ${d.l}L`+(stopped(d)?' | STOPPED (5% limit)':'')}
+let info=null;
+async function send(t){const k=$('tk').value.trim(),c=$('chat').value.trim();if(!k||!c)return false;try{return(await fetch(`https://api.telegram.org/bot${k}/sendMessage?chat_id=${encodeURIComponent(c)}&text=${encodeURIComponent(t)}`)).ok}catch(e){return false}}
+function analyse(){const J=store.get('journal',[]);if(!J.length)return $('jr').textContent='No trades logged yet';
+let h=`<p>${J.length} trades</p><table><tr><th>Group</th><th>Win%</th><th>Trades</th><th>Note</th></tr>`;
+for(const f of['strategy','hour','trend','dir','tf']){const G={};for(const t of J){const g=G[t[f]]??=[0,0];g[0]+=t.win;g[1]++}
+for(const[k,[w,n]]of Object.entries(G))h+=`<tr><td>${f}: ${k}</td><td>${(100*w/n).toFixed(0)}</td><td>${n}</td><td>${n<30?'too few':w/n<BE?'LOSING':'ok'}</td></tr>`}
+$('jr').innerHTML=h+'</table>'}
+function mark(win){if(!pending)return;if(info){const J=store.get('journal',[]);J.push({...info,win:win?1:0});store.set('journal',J)}const d=day(),s=d.bal*.01;d.bal+=win?s*PAY:-s;win?d.w++:d.l++;pending=false;store.set('day',d);showDay()}
+async function get(n,end){const u=`https://api.twelvedata.com/time_series?symbol=EUR/USD&interval=1min&timezone=UTC&outputsize=${n}&apikey=${$('key').value.trim()}`+(end?`&end_date=${encodeURIComponent(end)}`:'');
+const j=await(await fetch(u)).json();if(!j.values)throw Error(j.message||'No data');
+return j.values.map(v=>({t:Date.parse(v.datetime.replace(' ','T')+'Z'),s:v.datetime,o:+v.open,h:+v.high,l:+v.low,c:+v.close})).reverse()}
+function candles(m1,n){m1=m1.filter(x=>x.t+6e4<=Date.now());if(n==1)return m1;const g=new Map;
+for(const x of m1){const k=x.t-x.t%(n*6e4);(g.get(k)||g.set(k,[]).get(k)).push(x)}
+return[...g].filter(([,a])=>a.length==n).map(([t,a])=>({t,o:a[0].o,c:a[n-1].c,h:Math.max(...a.map(x=>x.h)),l:Math.min(...a.map(x=>x.l))}))}
+const ema=(a,n,k=2/(n+1))=>{let p=a[0];return a.map(v=>p+=k*(v-p))};
+const rma=(a,n)=>ema(a,n,1/n);
+function run(b){const c=b.map(x=>x.c),h=b.map(x=>x.h),l=b.map(x=>x.l);
+const e50=ema(c,50),e200=ema(c,200),e12=ema(c,12),e26=ema(c,26),macd=e12.map((v,i)=>v-e26[i]),ms=ema(macd,9),hist=macd.map((v,i)=>v-ms[i]);
+const up=c.map((v,i)=>i?Math.max(v-c[i-1],0):0),dn=c.map((v,i)=>i?Math.max(c[i-1]-v,0):0),au=rma(up,7),ad=rma(dn,7),rsi=au.map((v,i)=>100*v/(v+ad[i]||1));
+const tr=b.map((x,i)=>i?Math.max(x.h-x.l,Math.abs(x.h-c[i-1]),Math.abs(x.l-c[i-1])):x.h-x.l);
+const pdm=h.map((v,i)=>{if(!i)return 0;const u=v-h[i-1],d=l[i-1]-l[i];return u>d&&u>0?u:0}),mdm=h.map((v,i)=>{if(!i)return 0;const u=v-h[i-1],d=l[i-1]-l[i];return d>u&&d>0?d:0});
+const atr=rma(tr,14),P=rma(pdm,14),M=rma(mdm,14),adx=rma(P.map((v,i)=>100*Math.abs(v-M[i])/(v+M[i]||1)),14);
+return i=>{const x=b[i],p=b[i-1],w=c.slice(i-19,i+1),mid=w.reduce((s,v)=>s+v)/20,sd=Math.sqrt(w.reduce((s,v)=>s+(v-mid)**2,0)/20);
+const hi=Math.max(...h.slice(i-20,i)),lo=Math.min(...l.slice(i-20,i)),K=j=>{const a=Math.min(...l.slice(j-13,j+1)),z=Math.max(...h.slice(j-13,j+1));return 100*(c[j]-a)/(z-a||1)};
+const k=K(i),k0=K(i-1),g=x.c>x.o,r=x.c<x.o,T=e50[i]>e200[i],d=(call,put)=>call?1:put?-1:0;
+return{'Trend pullback':d(T&&rsi[i-1]<=35&&rsi[i]>35,!T&&rsi[i-1]>=65&&rsi[i]<65),
+'Range bounce':d(x.c<mid-2*sd&&adx[i]<20,x.c>mid+2*sd&&adx[i]<20),
+'MACD momentum':d(hist[i-1]<=0&&hist[i]>0&&x.c>e50[i],hist[i-1]>=0&&hist[i]<0&&x.c<e50[i]),
+'Engulfing reversal':d(g&&p.c<p.o&&x.c>p.o&&x.o<=p.c&&x.l<=lo,r&&p.c>p.o&&x.c<p.o&&x.o>=p.c&&x.h>=hi),
+'Liquidity sweep':d(x.l<lo&&x.c>lo&&g,x.h>hi&&x.c<hi&&r),
+'Breakout':d(x.c>hi&&adx[i]>25,x.c<lo&&adx[i]>25),
+'Price gap retest':d(b[i-1].l>b[i-3].h&&x.l<=b[i-1].l&&g,b[i-1].h<b[i-3].l&&x.h>=b[i-1].h&&r),
+'Stochastic cross':d(k0<20&&k>=20,k0>80&&k<=80),
+'Order block retest':ob(i),
+'Structure shift':d(!T&&x.c>Math.max(...h.slice(i-10,i))&&p.c<=Math.max(...h.slice(i-10,i)),T&&x.c<Math.min(...l.slice(i-10,i))&&p.c>=Math.min(...l.slice(i-10,i))),
+'Fibonacci 61.8':fib(i),
+'Support / resistance':sr(i)}};
+function ob(i){const x=b[i],p=b[i-1];for(let j=i-5;j>i-21;j--){const z=b[j],y=b[j+3];
+if(z.c<z.o&&y.c>z.h+atr[j]*.5&&p.l>z.h&&x.l<=z.h&&x.c>z.l&&x.c>x.o)return 1;
+if(z.c>z.o&&y.c<z.l-atr[j]*.5&&p.h<z.l&&x.h>=z.l&&x.c<z.h&&x.c<x.o)return -1}return 0}
+function fib(i){const x=b[i],H=h.slice(i-50,i),L=l.slice(i-50,i),hi=Math.max(...H),lo=Math.min(...L),up=H.lastIndexOf(hi)>L.lastIndexOf(lo),v=up?hi-.618*(hi-lo):lo+.618*(hi-lo);
+if(up)return x.l<=v&&x.c>v&&x.c>x.o&&b[i-1].l>v?1:0;return x.h>=v&&x.c<v&&x.c<x.o&&b[i-1].h<v?-1:0}
+function sr(i){const x=b[i],tol=atr[i]*.5;let s=0,r=0;for(let j=i-100;j<i-3;j++){if(j<3)continue;
+if(Math.abs(l[j]-x.l)<tol&&l[j]==Math.min(...l.slice(j-3,j+4)))s++;
+if(Math.abs(h[j]-x.h)<tol&&h[j]==Math.max(...h.slice(j-3,j+4)))r++}
+if(s>=2&&x.c>x.o&&x.c-x.l>x.h-x.c)return 1;return r>=2&&x.c<x.o&&x.h-x.c>x.c-x.l?-1:0}}
+const context=(b,i)=>{const e=ema(b.map(x=>x.c),50);return b[i].c>e[i]?1:-1}
+const session=t=>{const u=new Date(t).getUTCHours();return u>=12&&u<17};
+function low(w,n){if(!n)return 0;const p=w/n,z=2.6;return(p+z*z/2/n-z*Math.sqrt(p*(1-p)/n+z*z/4/n/n))/(1+z*z/n)}
+function test(b,n){const f=run(b),split=Math.floor(b.length*.7),S={};
+for(let i=200;i<b.length-1;i++){const x=b[i+1];if(x.t-b[i].t!==n*6e4||!session(x.t))continue;
+for(const[k,d]of Object.entries(f(i))){const s=S[k]??=[0,0,0,0];if(!d)continue;const j=i<split?0:2;s[j+1]++;if((x.c-x.o)*d>0)s[j]++}}return S}
+$('load').onclick=async()=>{try{let all=[],end;for(let p=0;p<6;p++){$('sig').textContent=`Loading ${p+1}/6…`;const a=await get(5000,end);if(!a.length)break;all=a.concat(all);end=a[0].s}
+all=[...new Map(all.map(x=>[x.t,x])).values()];const n=+$('tf').value,S=test(candles(all,n),n);testedTf=n;proven=[];
+let h='<table><tr><th>Strategy</th><th>Study</th><th>Unseen</th><th>Verdict</th></tr>';const pc=(w,t)=>t?`${(100*w/t).toFixed(0)}% (${t})`:'-';
+for(const[k,[a,an,u,un]]of Object.entries(S)){const ok=an&&a/an>BE&&low(u,un)>BE;if(ok)proven.push({k,p:u/un});h+=`<tr><td>${k}</td><td>${pc(a,an)}</td><td>${pc(u,un)}</td><td>${ok?'KEEP':'REJECT'}</td></tr>`}
+$('out').innerHTML=h+`</table><p>Break-even ${(BE*100).toFixed(1)}%</p>`;$('sig').textContent=proven.length?`${proven.length} strategy passed`:'No strategy passed: do not trade'}catch(e){$('sig').textContent='Error: '+e.message}};
+async function tick(){const n=+$('tf').value,d=day();if(n!==testedTf)return $('sig').textContent='Run step 1 for this timeframe';
+if(stopped(d))return $('sig').textContent='STOP for today';if(!session(Date.now()))return $('sig').textContent='Outside 5pm–10pm';
+try{const b=candles(await get(700),n),i=b.length-1,x=b[i];if(x.t===lastBar)return;const age=(Date.now()-x.t-n*6e4)/1000;
+if(age>20)return $('sig').textContent='WAIT (price feed late)';lastBar=x.t;const s=run(b)(i),hits=proven.filter(q=>s[q.k]);
+const dirs=new Set(hits.map(q=>s[q.k]));if(dirs.size!==1){pending=false;return $('sig').textContent='WAIT'}
+const best=hits.sort((a,b)=>b.p-a.p)[0];pending=true;
+info={strategy:best.k,hour:new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Karachi',hour:'2-digit'})+':00',trend:s[best.k]===context(b,i)?'with':'against',dir:s[best.k]>0?'CALL':'PUT',tf:n+'m'};$('sig').textContent=`${s[best.k]>0?'CALL ▲':'PUT ▼'} ${n}m · past hit rate ${(best.p*100).toFixed(0)}%`;navigator.vibrate?.([400,200,400]);send(`EUR/USD ${$('sig').textContent} (${best.k}) ${new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Karachi'})} PKT`)}catch(e){$('sig').textContent='Error: '+e.message}}
+$('scan').onclick=()=>{if(timer)return;navigator.wakeLock?.request('screen').catch(()=>{});const loop=()=>{timer=setTimeout(async()=>{await tick();loop()},6e4-Date.now()%6e4+4000)};loop();$('sig').textContent='Scanning…'};
+$('w').onclick=()=>mark(true);$('l').onclick=()=>mark(false);
+$('an').onclick=analyse;$('tt').onclick=async()=>{$('sig').textContent=await send('Scanner test OK')?'Telegram OK':'Telegram failed: check token and chat ID'};
+for(const id of['tk','chat']){$(id).value=store.get(id,'');$(id).onchange=()=>store.set(id,$(id).value)}
+$('key').value=store.get('key','');$('key').onchange=()=>store.set('key',$('key').value);showDay();
+</script></body></html>
